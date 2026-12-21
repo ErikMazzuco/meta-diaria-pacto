@@ -1,0 +1,12 @@
+# Dados de alunos (nomes e telefones) — nunca versionar (LGPD)
+registro.log
+*.log
+
+# Perfil do Chrome com a sessão logada no Pacto
+perfil-chrome/
+
+# Ambiente e arquivos gerados
+.venv/
+__pycache__/
+*.pyc
+*.bak.py

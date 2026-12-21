@@ -1,0 +1,47 @@
+META DIÁRIA — envio assistido pelo WhatsApp
+
+COMO USAR
+1. Dê dois cliques em abrir_chrome.bat
+   (na primeira vez, faça login no Pacto nessa janela; depois fica salvo).
+2. No Pacto, abra a Meta diária e clique na meta (ex.: Faltosos).
+3. Deixe o WhatsApp Desktop aberto e logado.
+4. Dê dois cliques em rodar_meta.bat.
+5. Uma janelinha mostra o aluno e a mensagem já pronta e ENVIA SOZINHA em 3 s.
+   Para cada aluno: marca nono dígito, clica no WhatsApp do Pacto, cola a mensagem
+   no WhatsApp Desktop, aperta Enter e grava o Simples Registro.
+   - Esc ou Pular: cancela este aluno e vai para o próximo.
+   - Pausar: para a contagem para você revisar (Retomar volta ao automático).
+   - Começar a digitar no texto também pausa; depois clique em ENVIAR (ou Enter).
+     Shift+Enter quebra linha.
+   - Parar: fecha o programa.
+   Alunos já concluídos (com check verde no Pacto) são pulados.
+   Quando a meta acaba, ele abre sozinho a próxima meta com pendências (na ordem
+   da tela). No 1º aluno de cada meta nova ele PAUSA para você conferir a
+   mensagem; aperte Enter (ou Retomar) e o resto da meta vai no automático.
+   A meta "Aluno Wellhub" não envia nada: só grava o Simples Registro de todos
+   (lista em METAS_SO_REGISTRO no meta_diaria.py).
+   Para nunca entrar numa meta, coloque o nome em METAS_IGNORADAS no
+   meta_diaria.py, ex.: METAS_IGNORADAS = {"Pós Venda", "Visitantes Antigos"}
+   Se der algum erro, ele para e espera você (não segue sozinho).
+
+O QUE ELE FAZ SOZINHO
+- Escolhe o script pelos dias do alerta (ex.: "8 dias sem acesso" -> FALTOSOS 8DIAS;
+  12 dias -> 8DIAS; menos de 8 -> FALTOSOS).
+- Troca Fulano / NOME pelo primeiro nome e DATADEVENCIMENTO pela data do topo.
+- Contagem de 3 s antes de cada envio (CONTAGEM_ENVIO no meta_diaria.py).
+- Pausa extra entre envios: INTERVALO_MINIMO (hoje 0; ex.: (5, 10) se quiser mais calma).
+- Cada envio fica anotado em registro.log.
+
+PARCELA VENCIDA
+- Escolhe o script pelos dias do Motivo (1, 3, 7, 15, 21, 30, 60).
+- Abre a Tela cliente do aluno > Financeiro (so leitura), acha a parcela pelo
+  codigo do Motivo (Parc 18526) e usa o vencimento dela. Leva uns 8 s por aluno.
+- Se a parcela ja estiver paga ou cancelada, avisa e NAO envia sozinho.
+- O vencimento tem que ser anterior a hoje; se nao for, avisa e espera voce.
+- Se nao achar o codigo do Motivo na lista, usa a parcela em aberto vencida mais
+  perto de hoje e espera voce conferir.
+- Se nao achar data nenhuma, usa o codigo da parcela e espera voce conferir.
+
+CUIDADOS
+- Não mexa no mouse/teclado enquanto ele aperta Enter no WhatsApp (1 a 2 segundos).
+- Envio em massa pode bloquear o número; mantenha as pausas.
