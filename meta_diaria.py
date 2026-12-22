@@ -21,6 +21,7 @@ import re
 import subprocess
 import time
 import tkinter as tk
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from tkinter import scrolledtext
@@ -40,16 +41,17 @@ SEGUIR_PARA_PROXIMA_META = True   # ao acabar uma meta, abre a próxima com pend
 PAUSAR_AO_TROCAR_META = True      # 1º aluno de cada meta nova espera você conferir
 METAS_IGNORADAS: set[str] = set()  # ex.: {"Pós Venda", "Visitantes Antigos"}
 METAS_SO_REGISTRO = {"Aluno Wellhub"}  # não envia nada: só grava o Simples Registro
-# metas em que o script certo depende de algo que a tela não mostra
-# (Pós Venda: boas-vindas x rematrícula, tipo de plano): nunca envia sozinho
-METAS_MANUAIS = {"Pós Venda"}
+# metas que nunca enviam sozinhas, ex.: {"Pós Venda"}
+METAS_MANUAIS: set[str] = set()
 MARCAR_NONO_DIGITO = True
 SO_PRIMEIRO_NOME = True
 
 ARQUIVO_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registro.log")
 
 MARCADORES_NOME = (r"\[Nome do Aluno\]", r"\[Nome\]", r"\bFulano\b", r"\bFULANO\b", r"\bNOME\b")
-MARCADOR_DATA = r"(?:\bDATADEVENCIMENTO\b|\bVENCIMENTO\b|\[Data de Vencimento\]|\[Data\])"
+MARCADOR_DATA = r"(?:\bDATADEVENCIMENTO\b|\bVENCIMENTO\b|\[Data de Vencimento\]|\[Data\]|\bXX/XX/XXXX\b)"
+MARCADOR_PLANO = r"\bplano MENSAL\b"  # os scripts do Pós Venda vêm sempre com MENSAL
+PLANOS = {1: "MENSAL", 3: "TRIMESTRAL", 6: "SEMESTRAL", 12: "ANUAL"}
 
 
 @dataclass
@@ -60,6 +62,8 @@ class Aluno:
     vencimento: str
     alertas: str
     parcela: str = ""  # código em "Parc 18526", só na meta Parcela Vencida
+    plano: str = ""    # MENSAL, TRIMESTRAL… só no Pós Venda
+    script: str = ""   # script a usar no Pós Venda: "BEM VINDO" ou "RENOVAÇÃO"
     aviso: str = ""    # motivo para não enviar sozinho
 
 
@@ -129,11 +133,10 @@ class Pacto:
             parcela=codigo_parcela(texto_alertas),
         )
 
-    # --- parcela (perfil do aluno > Financeiro) ------------------------------
-    def buscar_parcela(self, aluno: Aluno) -> None:
-        """Lê vencimento e situação da parcela numa aba à parte (só leitura)."""
-        aluno.vencimento = ""  # o do topo é o do plano
-        linhas: list[str] = []
+    # --- perfil do aluno (só leitura) ----------------------------------------
+    @contextmanager
+    def perfil(self, aluno: Aluno, aba_perfil: str):
+        """Abre o perfil do aluno numa aba à parte e fecha ao terminar."""
         aba = None
         try:
             # só pelo link "Tela cliente" o Pacto leva o login para a aba nova
@@ -141,27 +144,49 @@ class Pacto:
                 self.page.locator(".aluno-item.selected").get_by_text("Tela cliente").first.click()
             aba = nova.value
             aba.wait_for_url(f"**/perfil-v2/{aluno.matricula}/**", timeout=20000)
-            aba.locator(".tabs").get_by_text("Financeiro", exact=True).first.click(timeout=20000)
-            tabela = aba.locator("#tbl-prod-cobrados-parcela")
-            tabela.locator("td").first.wait_for(timeout=20000)
-            for _ in range(10):  # planos longos têm mais de uma página de parcelas
-                pagina = tabela.locator("tr").filter(has=aba.locator("td")).all_inner_texts()
-                if not pagina or pagina[0] in linhas:
-                    break
-                linhas += pagina
-                if aluno.parcela and any(x.split()[:1] == [aluno.parcela] for x in pagina):
-                    break
-                try:
-                    tabela.locator("xpath=following::*[normalize-space(text())='»'][1]").click(timeout=1500)
-                except PwTimeout:
-                    break  # não há próxima página
-                aba.wait_for_timeout(1200)
-        except Exception as erro:  # noqa: BLE001 — sem a data, usa o código da parcela
-            log(f"não li a parcela {aluno.parcela}: {str(erro)[:150]}")
+            aba.locator(".tabs").get_by_text(aba_perfil, exact=True).first.click(timeout=20000)
+            yield aba
         finally:
             if aba:
                 aba.close()
             self.page.bring_to_front()
+
+    def buscar_contrato(self, aluno: Aluno) -> None:
+        """Pós Venda: decide boas-vindas ou renovação e lê plano e vencimento."""
+        aluno.vencimento = ""
+        linhas: list[str] = []
+        try:
+            with self.perfil(aluno, "Contratos") as aba:
+                tabela = aba.locator("#pch-table-contrato")
+                tabela.locator("td").first.wait_for(timeout=20000)
+                aba.wait_for_timeout(500)
+                linhas = tabela.locator("tr").filter(has=aba.locator("td")).all_inner_texts()
+        except Exception as erro:  # noqa: BLE001 — sem contrato, a pessoa decide
+            log(f"não li os contratos: {str(erro)[:150]}")
+        aluno.script, aluno.plano, aluno.vencimento, aluno.aviso = analisar_contratos(linhas, date.today())
+
+    def buscar_parcela(self, aluno: Aluno) -> None:
+        """Lê vencimento e situação da parcela numa aba à parte (só leitura)."""
+        aluno.vencimento = ""  # o do topo é o do plano
+        linhas: list[str] = []
+        try:
+            with self.perfil(aluno, "Financeiro") as aba:
+                tabela = aba.locator("#tbl-prod-cobrados-parcela")
+                tabela.locator("td").first.wait_for(timeout=20000)
+                for _ in range(10):  # planos longos têm mais de uma página de parcelas
+                    pagina = tabela.locator("tr").filter(has=aba.locator("td")).all_inner_texts()
+                    if not pagina or pagina[0] in linhas:
+                        break
+                    linhas += pagina
+                    if aluno.parcela and any(x.split()[:1] == [aluno.parcela] for x in pagina):
+                        break
+                    try:
+                        tabela.locator("xpath=following::*[normalize-space(text())='»'][1]").click(timeout=1500)
+                    except PwTimeout:
+                        break  # não há próxima página
+                    aba.wait_for_timeout(1200)
+        except Exception as erro:  # noqa: BLE001 — sem a data, usa o código da parcela
+            log(f"não li a parcela {aluno.parcela}: {str(erro)[:150]}")
         aluno.vencimento, aluno.aviso = escolher_parcela(linhas, aluno.parcela, date.today())
 
     # --- script --------------------------------------------------------------
@@ -174,7 +199,12 @@ class Pacto:
         select = dialogo.locator("select.script-select")
         if select.count():
             opcoes = select.locator("option").all_inner_texts()
-            escolhida = escolher_script(opcoes, dias_do_alerta(aluno.alertas))
+            if aluno.script:
+                escolhida = next((o for o in opcoes if aluno.script in o.upper()), None)
+                if escolhida is None:
+                    aluno.aviso = f"⚠ Não achei o script {aluno.script}. Confira."
+            else:
+                escolhida = escolher_script(opcoes, dias_do_alerta(aluno.alertas))
             if escolhida is not None:
                 select.select_option(index=opcoes.index(escolhida))
                 self.page.wait_for_timeout(400)
@@ -270,6 +300,42 @@ def escolher_parcela(linhas: list[str], codigo: str, hoje: date) -> tuple[str, s
     return "", "⚠ Não achei parcela vencida em aberto. Confira."
 
 
+def meses_do_contrato(inicio: date, fim: date) -> int:
+    """21/12 a 20/01 -> 1; 25/08 a 24/02 -> 6. Devolve 0 se não fechar em meses."""
+    dias = (fim - inicio).days + 1
+    meses = round(dias / 30.44)
+    return meses if meses and abs(dias - meses * 30.44) <= 4 else 0
+
+
+def analisar_contratos(linhas: list[str], hoje: date) -> tuple[str, str, str, str]:
+    """(script, plano, vencimento, aviso) a partir da aba Contratos do perfil.
+
+    Só um contrato na vida = boas-vindas; qualquer contrato anterior = renovação.
+    """
+    contratos = []
+    for linha in linhas:
+        datas = re.findall(r"\d{2}/\d{2}/\d{4}", linha)
+        if len(datas) >= 2:
+            inicio, fim = (datetime.strptime(d, "%d/%m/%Y").date() for d in datas[:2])
+            contratos.append((inicio, fim, bool(re.search(r"\bcancelad", linha, re.IGNORECASE))))
+    validos = [c for c in contratos if not c[2]]
+    if not validos:
+        return "", "", "", "⚠ Não consegui ler o contrato. Escolha a mensagem, o plano e a data."
+    inicio, fim, _ = max(validos)
+    script = "BEM VINDO" if len(contratos) == 1 else "RENOVAÇÃO"
+    meses = meses_do_contrato(inicio, fim)
+    plano = PLANOS.get(meses, "")
+    aviso = ""
+    if fim < hoje:
+        aviso = "⚠ O contrato mais novo já venceu. Confira."
+    elif not plano:
+        plano = f"de {meses} MESES" if meses else "[TIPO DO PLANO]"
+        aviso = f"⚠ Contrato de {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}: confira o tipo do plano."
+    elif len(contratos) > 1 and len(validos) == 1:
+        aviso = "⚠ Os contratos anteriores foram cancelados: é boas-vindas ou renovação? Confira."
+    return script, plano, f"{fim:%d/%m/%Y}", aviso
+
+
 def codigo_parcela(alertas: str) -> str:
     """'Motivo 1 DIA ATRASADA - Parc 18526' -> '18526'."""
     m = re.search(r"\bParc\w*\.?\s*:?\s*(\d+)", alertas, re.IGNORECASE)
@@ -308,6 +374,8 @@ def preencher(texto: str, aluno: Aluno) -> str:
     for marcador in MARCADORES_NOME:
         texto = re.sub(marcador, lambda _m: nome, texto)
     texto = re.sub(r"\s+!", "!", texto)  # "Fulano !" -> "Ana!"
+    if aluno.plano:
+        texto = re.sub(MARCADOR_PLANO, f"plano {aluno.plano}", texto)
     if aluno.vencimento:
         texto = re.sub(MARCADOR_DATA, aluno.vencimento, texto)
     elif aluno.parcela:
@@ -490,6 +558,8 @@ class Painel:
             aluno = self.pacto.selecionar(matricula)
             if (aluno.parcela or meta == "Parcela Vencida") and not self.so_registro:
                 self.pacto.buscar_parcela(aluno)
+            elif meta == "Pós Venda" and not self.so_registro:
+                self.pacto.buscar_contrato(aluno)
             mensagem = "" if self.so_registro else self.pacto.aplicar_script(aluno)
         except Exception as erro:  # noqa: BLE001 — mostra e deixa a pessoa decidir
             self.mostrar("Erro neste aluno", f"Mat. {matricula}", str(erro)[:600],

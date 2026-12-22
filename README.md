@@ -48,6 +48,9 @@ e as trocas de nome e data deixaram de ter erro de digitação.
   aberto por `whatsapp://send?phone=`, a mensagem é colada da área de transferência
   e enviada com Enter. A janela é localizada pelo processo (`WhatsApp.Root`), não
   pelo título.
+- **Pós Venda:** a meta não diz se é boas-vindas ou renovação. O programa lê os
+  contratos no perfil do aluno (só leitura): um único contrato é boas-vindas, e com
+  contrato anterior é renovação. O tipo de plano sai da duração do contrato.
 - **Parcela Vencida:** o vencimento da parcela não aparece na meta. O programa abre
   o perfil do aluno, vai na aba Financeiro (só leitura) e acha a parcela pelo código
   do motivo ("Parc 18526"). O vencimento precisa ser anterior a hoje, e parcelas já
@@ -63,8 +66,7 @@ O que está implementado para evitar envios errados:
 - não envia sozinho se sobrar um marcador sem trocar no texto (`[Nome]`,
   `VENCIMENTO`, `final 0000`…), se o aluno não tiver telefone ou se a parcela já
   estiver paga;
-- metas configuráveis como manuais (`METAS_MANUAIS`), como Pós Venda, cujo script
-  depende de dados que a tela não mostra;
+- metas configuráveis como manuais (`METAS_MANUAIS`), que nunca enviam sozinhas;
 - metas que só precisam do registro, sem mensagem (`METAS_SO_REGISTRO`);
 - em qualquer erro, para e espera a pessoa, em vez de seguir.
 
