@@ -51,6 +51,8 @@ e as trocas de nome e data deixaram de ter erro de digitação.
 - **Pós Venda:** a meta não diz se é boas-vindas ou renovação. O programa lê os
   contratos no perfil do aluno (só leitura): um único contrato é boas-vindas, e com
   contrato anterior é renovação. O tipo de plano sai da duração do contrato.
+- **Cartão recusado:** na aba PactoPay do perfil, o programa vê se a cobrança da parcela
+  foi recusada. Se foi, usa o script próprio e informa o final do cartão e o motivo.
 - **Parcela Vencida:** o vencimento da parcela não aparece na meta. O programa abre
   o perfil do aluno, vai na aba Financeiro (só leitura) e acha a parcela pelo código
   do motivo ("Parc 18526"). O vencimento precisa ser anterior a hoje, e parcelas já

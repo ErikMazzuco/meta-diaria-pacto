@@ -51,6 +51,7 @@ ARQUIVO_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "registro
 MARCADORES_NOME = (r"\[Nome do Aluno\]", r"\[Nome\]", r"\bFulano\b", r"\bFULANO\b", r"\bNOME\b")
 MARCADOR_DATA = r"(?:\bDATADEVENCIMENTO\b|\bVENCIMENTO\b|\[Data de Vencimento\]|\[Data\]|\bXX/XX/XXXX\b)"
 MARCADOR_PLANO = r"\bplano MENSAL\b"  # os scripts do Pós Venda vêm sempre com MENSAL
+SCRIPT_CARTAO_RECUSADO = "COBRANÇA NÃO REALIZADA"
 PLANOS = {1: "MENSAL", 3: "TRIMESTRAL", 6: "SEMESTRAL", 12: "ANUAL"}
 
 
@@ -63,7 +64,9 @@ class Aluno:
     alertas: str
     parcela: str = ""  # código em "Parc 18526", só na meta Parcela Vencida
     plano: str = ""    # MENSAL, TRIMESTRAL… só no Pós Venda
-    script: str = ""   # script a usar no Pós Venda: "BEM VINDO" ou "RENOVAÇÃO"
+    script: str = ""   # script já decidido, ex.: "RENOVAÇÃO"; vazio = pelos dias
+    cartao: str = ""   # 4 últimos dígitos do cartão recusado
+    recusa: str = ""   # ex.: "Erro 51: saldo/limite insuficiente"
     aviso: str = ""    # motivo para não enviar sozinho
 
 
@@ -165,9 +168,41 @@ class Pacto:
             log(f"não li os contratos: {str(erro)[:150]}")
         aluno.script, aluno.plano, aluno.vencimento, aluno.aviso = analisar_contratos(linhas, date.today())
 
+    # --- parcela e cobrança no cartão (perfil do aluno) -----------------------
+    def ler_pactopay(self, aluno: Aluno) -> bool:
+        """Vencimento, situação e recusa do cartão pela aba PactoPay.
+
+        Devolve False se a parcela do Motivo não estiver lá.
+        """
+        celulas = """t => [...t.rows].map(l => [...l.cells].map(c => c.innerText.replace(/\\s+/g, ' ').trim()))"""
+        try:
+            with self.perfil(aluno, "PactoPay") as aba:
+                tabela = aba.locator("#pay-table-parcela-gerada")
+                tabela.locator("td").first.wait_for(timeout=12000)
+                aba.wait_for_timeout(800)
+                parcelas = tabela.evaluate(celulas)
+                historico = aba.locator("#pay-tbl-hist-cobranca-cartao-credito")
+                tentativas = historico.evaluate(celulas) if historico.count() else []
+        except Exception as erro:  # noqa: BLE001 — tenta depois pelo Financeiro
+            log(f"não li o PactoPay: {str(erro)[:150]}")
+            return False
+        parcela = next((p for p in parcelas if len(p) >= 7 and p[0] == aluno.parcela), None)
+        if not parcela:
+            return False
+        # o motivo fica de fora: "cartão cancelado" não é parcela cancelada
+        aluno.vencimento, aluno.aviso = escolher_parcela([" ".join(parcela[:6])], aluno.parcela, date.today())
+        if "recusad" in parcela[6].lower():
+            aluno.script = SCRIPT_CARTAO_RECUSADO
+            aluno.recusa, aluno.cartao = analisar_recusa(parcela, tentativas)
+            if not aluno.aviso and not (aluno.recusa and aluno.cartao):
+                aluno.aviso = "⚠ O cartão foi recusado, mas não li o final do cartão ou o motivo. Confira."
+        return True
+
     def buscar_parcela(self, aluno: Aluno) -> None:
-        """Lê vencimento e situação da parcela numa aba à parte (só leitura)."""
+        """Lê a parcela no perfil do aluno: PactoPay e, se não achar, Financeiro."""
         aluno.vencimento = ""  # o do topo é o do plano
+        if aluno.parcela and self.ler_pactopay(aluno):
+            return
         linhas: list[str] = []
         try:
             with self.perfil(aluno, "Financeiro") as aba:
@@ -300,6 +335,24 @@ def escolher_parcela(linhas: list[str], codigo: str, hoje: date) -> tuple[str, s
     return "", "⚠ Não achei parcela vencida em aberto. Confira."
 
 
+def analisar_recusa(parcela: list[str], tentativas: list[list[str]]) -> tuple[str, str]:
+    """(recusa, final do cartão) da última tentativa recusada da parcela.
+
+    parcela:   [cód, descrição, tentativas, vencimento, valor, status, motivo]
+    tentativa: [cód, descrição, titular, cartão, convênio, qtd, data, valor, status]
+    """
+    m = re.search(r"Recusad\w* em (\d{2}/\d{2}/\d{4}):\s*(.+?)\s*\((\w+)\)", parcela[6], re.IGNORECASE)
+    if not m:
+        return "", ""
+    dia, motivo, codigo = m.groups()
+    do_dia = [x for x in tentativas if len(x) >= 9 and x[6].startswith(dia) and x[8] == codigo]
+    # a descrição desempata quando há mais de uma cobrança recusada no mesmo dia
+    da_parcela = [x for x in do_dia if re.search(rf"{re.escape(parcela[1])}(?!\d)", x[1], re.IGNORECASE)]
+    finais = {x[3][-4:] for x in (da_parcela or do_dia) if re.search(r"\d{4}$", x[3])}
+    motivo = motivo.rstrip(".")
+    return f"Erro {codigo}: {motivo[:1].lower()}{motivo[1:]}", finais.pop() if len(finais) == 1 else ""
+
+
 def meses_do_contrato(inicio: date, fim: date) -> int:
     """21/12 a 20/01 -> 1; 25/08 a 24/02 -> 6. Devolve 0 se não fechar em meses."""
     dias = (fim - inicio).days + 1
@@ -374,6 +427,10 @@ def preencher(texto: str, aluno: Aluno) -> str:
     for marcador in MARCADORES_NOME:
         texto = re.sub(marcador, lambda _m: nome, texto)
     texto = re.sub(r"\s+!", "!", texto)  # "Fulano !" -> "Ana!"
+    if aluno.cartao:
+        texto = texto.replace("final 0000", f"final {aluno.cartao}")
+    if aluno.recusa:
+        texto = re.sub(r"não foi autorizada\.", lambda _m: f"não foi autorizada. {aluno.recusa}.", texto, count=1)
     if aluno.plano:
         texto = re.sub(MARCADOR_PLANO, f"plano {aluno.plano}", texto)
     if aluno.vencimento:

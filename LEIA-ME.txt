@@ -43,6 +43,9 @@ PARCELA VENCIDA
 - Escolhe o script pelos dias do Motivo (1, 3, 7, 15, 21, 30, 60).
 - Abre a Tela cliente do aluno > Financeiro (so leitura), acha a parcela pelo
   codigo do Motivo (Parc 18526) e usa o vencimento dela. Leva uns 8 s por aluno.
+- Se o cartao foi recusado (perfil > PactoPay), usa COBRANÇA NÃO REALIZADA no
+  lugar do script por dias, com o final do cartao e o motivo que o Pacto mostra
+  (ex.: "Erro 51: saldo/limite insuficiente").
 - Se a parcela ja estiver paga ou cancelada, avisa e NAO envia sozinho.
 - O vencimento tem que ser anterior a hoje; se nao for, avisa e espera voce.
 - Se nao achar o codigo do Motivo na lista, usa a parcela em aberto vencida mais
