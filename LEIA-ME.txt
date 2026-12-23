@@ -56,6 +56,12 @@ PARCELA VENCIDA
   perto de hoje e espera voce conferir.
 - Se nao achar data nenhuma, usa o codigo da parcela e espera voce conferir.
 
+TRAVA CONTRA PESSOA ERRADA
+- Só cola a mensagem depois de confirmar que a conversa aberta no WhatsApp é a do
+  aluno, e confere de novo antes do Enter.
+- Sem telefone, número sem WhatsApp ou dúvida sobre a conversa: não envia, não grava
+  o Simples Registro e mostra "NÃO enviado". Clique em Pular para seguir.
+
 CUIDADOS
 - Não mexa no mouse/teclado enquanto ele aperta Enter no WhatsApp (1 a 2 segundos).
 - Envio em massa pode bloquear o número; mantenha as pausas.

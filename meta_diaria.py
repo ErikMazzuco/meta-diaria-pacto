@@ -25,16 +25,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from tkinter import scrolledtext
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 import win32clipboard
+import win32gui
 from playwright.sync_api import Page, TimeoutError as PwTimeout, sync_playwright
 from pywinauto import Desktop
 from pywinauto.keyboard import send_keys
+from pywinauto.uia_defines import IUIA
 
 # ----------------------------------------------------------------- ajustes
 PORTA_CHROME = 9222
-ESPERA_WHATSAPP_ABRIR = 5.0       # segundos até o chat carregar no app
+ESPERA_WHATSAPP_ABRIR = 12.0      # máximo de segundos esperando a conversa certa abrir
 CONTAGEM_ENVIO = 3                # segundos para cancelar antes do envio automático
 INTERVALO_MINIMO = (0, 0)         # pausa extra mínima entre dois envios (ex.: (5, 10))
 SEGUIR_PARA_PROXIMA_META = True   # ao acabar uma meta, abre a próxima com pendências
@@ -455,23 +457,16 @@ def pendencias(texto: str) -> list[str]:
     return list(dict.fromkeys(m.group(0) for m in re.finditer(padrao, texto)))
 
 
-def abrir_no_app(url: str) -> str:
-    """Abre no WhatsApp Desktop o chat do telefone do link do Pacto.
-
-    O WhatsApp Desktop ignora o texto que vem no link, então só o chat é
-    aberto aqui; a mensagem é colada depois por enviar_no_app().
-    Devolve o texto que o Pacto montou.
-    """
+def ler_link(url: str) -> tuple[str, str]:
+    """(telefone, texto) do link api.whatsapp.com que o Pacto montou."""
     q = parse_qs(urlparse(url).query)
     telefone = re.sub(r"\D", "", q.get("phone", [""])[0])
     texto = q.get("text", [""])[0].strip()
-    if not telefone:
-        raise RuntimeError(f"Link do WhatsApp sem telefone: {url[:80]}")
+    if len(telefone) < 12:  # 55 + DDD + número
+        raise ConversaNaoConfirmada("Aluno sem telefone válido no Pacto. Nada foi enviado.")
     if not texto:
         raise RuntimeError("O Pacto gerou o link sem mensagem.")
-    log(f"abrindo chat {telefone[:4]}…{telefone[-4:]} ({len(texto)} caracteres)")
-    os.startfile(f"whatsapp://send?phone={telefone}")
-    return texto
+    return telefone, texto
 
 
 def copiar(texto: str) -> None:
@@ -505,28 +500,113 @@ def janela_whatsapp():
     return None
 
 
-def enviar_no_app(texto: str) -> bool:
-    """Espera o chat abrir no WhatsApp Desktop, cola a mensagem e aperta Enter."""
-    limite = time.time() + 15
-    janela = None
-    while time.time() < limite and not (janela := janela_whatsapp()):
-        time.sleep(0.5)
+class ConversaNaoConfirmada(RuntimeError):
+    """A conversa aberta no WhatsApp não é, com certeza, a do aluno."""
+
+
+CAMPO_MENSAGEM = "Digite uma mensagem"  # nome do campo: "Digite uma mensagem para <contato>"
+
+
+def trazer_whatsapp():
+    """Abre (se preciso) e põe o WhatsApp Desktop na frente."""
+    janela = janela_whatsapp()
     if not janela:
-        log("janela do WhatsApp não apareceu")
-        return False
-    time.sleep(ESPERA_WHATSAPP_ABRIR)  # tempo para o chat carregar
+        os.startfile("whatsapp://")
+        limite = time.time() + 15
+        while time.time() < limite and not (janela := janela_whatsapp()):
+            time.sleep(0.5)
+        if not janela:
+            raise RuntimeError("O WhatsApp Desktop não abriu. Nada foi enviado.")
+        time.sleep(1.5)
     if janela.is_minimized():
         janela.restore()
     janela.set_focus()
-    time.sleep(0.6)
+    time.sleep(0.4)
+    return janela
+
+
+def conversa_em_foco(janela) -> str:
+    """Contato da conversa em que o cursor está, ou "" se não estiver em nenhuma.
+
+    Com o aviso "O número … não está no WhatsApp" na tela, o cursor sai do campo de
+    mensagem, então a conversa anterior, que continua por trás, não conta.
+    """
+    if win32gui.GetForegroundWindow() != janela.handle:
+        return ""
+    try:
+        ui = IUIA()
+        campo = janela.element_info.element.FindFirst(ui.tree_scope["descendants"], ui.iuia.CreateAndCondition(
+            ui.iuia.CreatePropertyCondition(ui.UIA_dll.UIA_ControlTypePropertyId, ui.UIA_dll.UIA_EditControlTypeId),
+            ui.iuia.CreatePropertyCondition(ui.UIA_dll.UIA_HasKeyboardFocusPropertyId, True)))
+        nome = (campo.CurrentName or "") if campo else ""
+    except Exception:  # noqa: BLE001 — a tela está trocando; quem chama tenta de novo
+        return ""
+    return nome.removeprefix(CAMPO_MENSAGEM).strip() if nome.startswith(CAMPO_MENSAGEM) else ""
+
+
+def conversa_por_tras(janela) -> str:
+    """Contato da conversa aberta, mesmo sem o cursor nela (busca lenta, uns 3 s)."""
+    ui = IUIA()
+    campos = janela.element_info.element.FindAll(
+        ui.tree_scope["descendants"],
+        ui.iuia.CreatePropertyCondition(ui.UIA_dll.UIA_ControlTypePropertyId, ui.UIA_dll.UIA_EditControlTypeId))
+    for i in range(campos.Length):
+        nome = campos.GetElement(i).CurrentName or ""
+        if nome.startswith(CAMPO_MENSAGEM):
+            return nome.removeprefix(CAMPO_MENSAGEM).strip()
+    return ""
+
+
+def eh_a_conversa(contato: str, telefone: str, anterior: str) -> bool:
+    """O contato aberto é o do telefone pedido?
+
+    Contato não salvo aparece pelo número: tem que bater. Contato salvo aparece pelo
+    nome: só vale se for diferente da conversa que já estava aberta antes.
+    """
+    if not contato:
+        return False
+    if re.fullmatch(r"(?:para\s+)?[+\d\s()\-\u2011\u00a0\u202a-\u202e]+", contato):
+        return re.sub(r"\D", "", contato)[-8:] == telefone[-8:]
+    return contato != anterior
+
+
+def abrir_conversa(telefone: str):
+    """Abre a conversa do telefone e só devolve (janela, contato) se confirmar que é ela."""
+    janela = trazer_whatsapp()
+    anterior = conversa_em_foco(janela) or conversa_por_tras(janela)
+    os.startfile(f"whatsapp://send?phone={telefone}")
+    limite = time.time() + ESPERA_WHATSAPP_ABRIR
+    contato = ""
+    while time.time() < limite:
+        time.sleep(0.4)
+        contato = conversa_em_foco(janela)
+        if eh_a_conversa(contato, telefone, anterior):
+            time.sleep(0.8)  # a conversa tem que continuar a mesma depois de carregar
+            if conversa_em_foco(janela) == contato:
+                return janela, contato
+    if contato:
+        raise ConversaNaoConfirmada(
+            "Não deu para confirmar que a conversa aberta no WhatsApp é a deste aluno "
+            "(ela já estava aberta antes). Nada foi enviado. Confira e envie à mão.")
+    raise ConversaNaoConfirmada(
+        "O WhatsApp não abriu a conversa deste aluno: o número pode não ter WhatsApp ou estar "
+        "errado no Pacto. Nada foi enviado.")
+
+
+def enviar_no_app(telefone: str, texto: str) -> None:
+    """Cola e envia a mensagem, só na conversa confirmada como a do telefone."""
+    log(f"abrindo chat {telefone[:4]}…{telefone[-4:]} ({len(texto)} caracteres)")
+    janela, contato = abrir_conversa(telefone)
     copiar(texto)
     send_keys("^a{BACKSPACE}")  # limpa rascunho que já estivesse no chat
     send_keys("^v")
     time.sleep(1.2)
+    if conversa_em_foco(janela) != contato:  # trocou de conversa no meio: não envia
+        raise ConversaNaoConfirmada(
+            "A conversa mudou antes do envio. Nada foi enviado, mas pode ter ficado um rascunho no WhatsApp.")
     send_keys("{ENTER}")
     time.sleep(1.5)
     log("colado e Enter enviado")
-    return True
 
 
 # ----------------------------------------------------------------- janela
@@ -769,14 +849,10 @@ class Painel:
         self.root.update_idletasks()
         try:
             log(f"ENVIAR {self.atual.nome} (Mat. {self.atual.matricula})")
-            texto = abrir_no_app(self.pacto.link_whatsapp())
-            if not enviar_no_app(texto):
-                self.status.config(text="WhatsApp Desktop não abriu. Abra o app e clique em ENVIAR de novo.")
-                self.b_enviar.config(state="normal")
-                return
+            enviar_no_app(*ler_link(self.pacto.link_whatsapp()))
         except Exception as erro:  # noqa: BLE001
             log(f"erro ao enviar: {erro}")
-            self.mostrar("Erro ao enviar", texto=str(erro)[:600], status="Clique em Pular para seguir.")
+            self.mostrar(f"NÃO enviado: {self.atual.nome}", texto=str(erro)[:600], status="Clique em Pular para seguir.")
             return
 
         self.enviados += 1

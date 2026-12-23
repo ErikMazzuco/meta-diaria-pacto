@@ -64,6 +64,8 @@ O que está implementado para evitar envios errados:
 
 - conta 3 segundos para cancelar antes de cada envio;
 - pausa no primeiro aluno de cada meta nova;
+- só cola a mensagem depois de confirmar, pela UI Automation, que a conversa aberta no
+  WhatsApp é a do aluno, e confere de novo antes do Enter; número sem WhatsApp não envia;
 - pula alunos já atendidos (`.meta-atendida`);
 - não manda mensagem de falta para quem já voltou a treinar: só grava o registro;
 - não envia sozinho se sobrar um marcador sem trocar no texto (`[Nome]`,
