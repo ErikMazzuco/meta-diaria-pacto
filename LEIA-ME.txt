@@ -32,6 +32,10 @@ O QUE ELE FAZ SOZINHO
 - Pausa extra entre envios: INTERVALO_MINIMO (hoje 0; ex.: (5, 10) se quiser mais calma).
 - Cada envio fica anotado em registro.log.
 
+FALTOSOS
+- Se o Pacto avisar "Aluno já teve acesso após a geração dessa meta", não envia
+  mensagem: só grava o Simples Registro.
+
 PÓS VENDA
 - Abre a Tela cliente do aluno > Contratos (só leitura).
 - Só um contrato na lista: usa BEM VINDO. Já teve contrato antes: usa RENOVAÇÃO.

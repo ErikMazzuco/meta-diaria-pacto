@@ -41,6 +41,8 @@ SEGUIR_PARA_PROXIMA_META = True   # ao acabar uma meta, abre a próxima com pend
 PAUSAR_AO_TROCAR_META = True      # 1º aluno de cada meta nova espera você conferir
 METAS_IGNORADAS: set[str] = set()  # ex.: {"Pós Venda", "Visitantes Antigos"}
 METAS_SO_REGISTRO = {"Aluno Wellhub"}  # não envia nada: só grava o Simples Registro
+# metas de falta: quem já voltou a treinar também só ganha o Simples Registro
+METAS_DE_FALTA = {"Faltosos"}
 # metas que nunca enviam sozinhas, ex.: {"Pós Venda"}
 METAS_MANUAIS: set[str] = set()
 MARCAR_NONO_DIGITO = True
@@ -302,6 +304,11 @@ class Pacto:
 
 
 # ----------------------------------------------------------------- regras
+def ja_voltou(alertas: str) -> bool:
+    """Aviso do Pacto: 'Aluno já teve acesso após a geração dessa meta'."""
+    return bool(re.search(r"já teve acesso", alertas, re.IGNORECASE))
+
+
 def dias_do_alerta(alertas: str) -> int | None:
     """'8 dias sem acesso' -> 8 ; 'RESGATE | 150 - DIAS' -> 150."""
     m = (re.search(r"(\d+)\s*-?\s*dias?\s+atrasad", alertas, re.IGNORECASE)
@@ -613,6 +620,8 @@ class Painel:
         self.so_registro = meta in METAS_SO_REGISTRO
         try:
             aluno = self.pacto.selecionar(matricula)
+            voltou = meta in METAS_DE_FALTA and ja_voltou(aluno.alertas)
+            self.so_registro = self.so_registro or voltou
             if (aluno.parcela or meta == "Parcela Vencida") and not self.so_registro:
                 self.pacto.buscar_parcela(aluno)
             elif meta == "Pós Venda" and not self.so_registro:
@@ -635,6 +644,8 @@ class Painel:
             aluno.nome,
             f"[{meta}]  Mat. {aluno.matricula}   Tel. {aluno.telefone or '—'}   Venc. {aluno.vencimento or '—'}\n"
             f"{aluno.alertas.splitlines()[0] if aluno.alertas else ''}",
+            "(O aluno já voltou a treinar: nada é enviado pelo WhatsApp, só grava o Simples Registro.)"
+            if voltou else
             "(Meta só de registro: nada é enviado pelo WhatsApp, só grava o Simples Registro.)"
             if self.so_registro else mensagem,
             aviso,
@@ -651,7 +662,7 @@ class Painel:
             self.status.config(text=f"{meta}: confira o tipo de mensagem e o plano, ajuste o texto"
                                     " e aperte Enter.", fg="#0057b8")
             return
-        if self.meta_nova:
+        if self.meta_nova and not voltou:  # a pausa fica para a 1ª mensagem de verdade
             self.meta_nova = False
             if PAUSAR_AO_TROCAR_META and self.automatico:
                 self.alternar_automatico()
@@ -684,7 +695,7 @@ class Painel:
             self._timer = None
             self.enviar()
             return
-        self.status.config(text=f"Enviando em {restante}s…  (Esc pula · Pausar para revisar)", fg="#b35c00")
+        self.status.config(text=f"{'Registrando' if self.so_registro else 'Enviando'} em {restante}s…  (Esc pula · Pausar para revisar)", fg="#b35c00")
         self._timer = self.root.after(1000, self.contar, restante - 1)
 
     def cancelar_contagem(self) -> None:
